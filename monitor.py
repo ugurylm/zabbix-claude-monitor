@@ -90,6 +90,7 @@ def detect_missing_hosts(memory, current_host_names, missing_threshold_hours=2):
     return missing
 
 
+def update_baseline(memory, host, metric, value):
     if host not in memory["baselines"]:
         memory["baselines"][host] = {}
     if metric not in memory["baselines"][host]:
