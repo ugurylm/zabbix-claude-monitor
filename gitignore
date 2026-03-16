@@ -1,0 +1,14 @@
+# Gizli bilgiler - asla commit etme!
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Data klasörü (memory.json içinde olası hassas veriler)
+data/
+
+# OS
+.DS_Store
+Thumbs.db
