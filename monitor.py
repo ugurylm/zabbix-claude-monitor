@@ -456,6 +456,8 @@ Gorevlerin:
 ONEMLI KURALLAR:
 - Eger hic anormallik yoksa SADECE su yazilsin: "OK" (baska hicbir sey yazma)
 - OS bilgisine gore komut ver (Windows: PowerShell, Linux: Bash)
+- Zabbix'te active_available=1 olan host KESINLIKLE AKTIF kabul et, gecmis veriye bakma
+- Zabbix'te active_available=2 olan host DOWN kabul et
 - Anormallik varsa ASAGIDAKI FORMATI KULLAN (hicbir satiri atlama):
 
 [EMOJI] [SORUN BASLIGI]
@@ -531,9 +533,51 @@ def send_telegram(message):
         except Exception as e:
             print(f"[WARN] Telegram gonderilemedi: {e}")
 
+def cleanup_memory(memory):
+    """
+    14 günden eski verileri temizle.
+    Baselines temizlenmez — ne kadar çok veri o kadar iyi tahmin.
+    """
+    cutoff = datetime.now() - timedelta(days=14)
+    cutoff_str = cutoff.isoformat()
+    cleaned = 0
+
+    # Events temizle
+    before = len(memory.get("events", []))
+    memory["events"] = [
+        e for e in memory.get("events", [])
+        if e.get("timestamp", "") >= cutoff_str
+    ]
+    cleaned += before - len(memory["events"])
+
+    # Host history temizle
+    for host in memory.get("host_history", {}):
+        before = len(memory["host_history"][host])
+        memory["host_history"][host] = [
+            e for e in memory["host_history"][host]
+            if e.get("timestamp", "") >= cutoff_str
+        ]
+        cleaned += before - len(memory["host_history"][host])
+
+    # Last alerts temizle (3 günden eski)
+    alert_cutoff = (datetime.now() - timedelta(days=3)).isoformat()
+    before = len(memory.get("last_alerts", {}))
+    memory["last_alerts"] = {
+        k: v for k, v in memory.get("last_alerts", {}).items()
+        if v >= alert_cutoff
+    }
+    cleaned += before - len(memory["last_alerts"])
+
+    if cleaned > 0:
+        print(f"[{datetime.now()}] Memory temizlendi: {cleaned} eski kayit silindi")
+
+    return memory
+
 def run_check():
     print(f"[{datetime.now()}] Kontrol basliyor...")
     memory = load_memory()
+    memory = cleanup_memory(memory)  # 14 günden eski verileri temizle
+    save_memory(memory)
 
     try:
         hosts = get_all_hosts()
@@ -944,7 +988,12 @@ def handle_telegram_commands():
             send_telegram_to(chat_id, KOMUTLAR_MESAJI)
 
         else:
-            send_telegram_to(chat_id, "Bilinmeyen komut. /yardim yazarak komutlari gorebilirsin.")
+            # Komut olmayan her mesajı direkt soru olarak işle
+            if not text.startswith("/"):
+                send_telegram_to(chat_id, "Analiz ediyorum, lutfen bekle...")
+                answer_question(text, chat_id)
+            else:
+                send_telegram_to(chat_id, "Bilinmeyen komut. /yardim yazarak komutlari gorebilirsin.")
 
 # ─── Ana döngü ────────────────────────────────────────────────────────────────
 
