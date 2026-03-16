@@ -23,13 +23,73 @@ def load_memory():
     if os.path.exists(MEMORY_FILE):
         with open(MEMORY_FILE, "r") as f:
             return json.load(f)
-    return {"events": [], "host_history": {}, "baselines": {}, "last_alerts": {}}
+    return {"events": [], "host_history": {}, "baselines": {}, "last_alerts": {}, "known_hosts": {}}
 
 def save_memory(memory):
     with open(MEMORY_FILE, "w") as f:
         json.dump(memory, f, indent=2, ensure_ascii=False)
 
-def update_baseline(memory, host, metric, value):
+def update_known_hosts(memory, current_hosts):
+    """
+    Her kontrolde aktif hostları kaydet.
+    Daha önce görülen ama artık görünmeyen hostları tespit et.
+    """
+    now = datetime.now().isoformat()
+    if "known_hosts" not in memory:
+        memory["known_hosts"] = {}
+
+    current_host_names = {h.get("name", h.get("hostid")): {
+        "hostid": h.get("hostid"),
+        "ip": h.get("interfaces", [{}])[0].get("ip", "") if h.get("interfaces") else "",
+        "last_seen": now
+    } for h in current_hosts}
+
+    # Yeni hostları ekle veya güncelle
+    for name, info in current_host_names.items():
+        if name not in memory["known_hosts"]:
+            memory["known_hosts"][name] = info
+            memory["known_hosts"][name]["first_seen"] = now
+            print(f"[{datetime.now()}] Yeni host kayıt edildi: {name}")
+        else:
+            memory["known_hosts"][name]["last_seen"] = now
+            memory["known_hosts"][name]["ip"] = info["ip"]
+
+    return current_host_names
+
+def detect_missing_hosts(memory, current_host_names, missing_threshold_hours=2):
+    """
+    Son X saattir görünmeyen hostları tespit et.
+    Returns: [{"host": ..., "last_seen": ..., "hours_missing": ...}]
+    """
+    missing = []
+    now = datetime.now()
+
+    for host_name, info in memory.get("known_hosts", {}).items():
+        if host_name in current_host_names:
+            continue  # Hâlâ aktif
+
+        last_seen_str = info.get("last_seen", "")
+        if not last_seen_str:
+            continue
+
+        try:
+            last_seen = datetime.fromisoformat(last_seen_str)
+            hours_missing = (now - last_seen).total_seconds() / 3600
+
+            if hours_missing >= missing_threshold_hours:
+                missing.append({
+                    "host": host_name,
+                    "ip": info.get("ip", "bilinmiyor"),
+                    "last_seen": last_seen.strftime("%d.%m.%Y %H:%M"),
+                    "hours_missing": round(hours_missing, 1)
+                })
+        except (ValueError, TypeError):
+            continue
+
+    missing.sort(key=lambda x: x["hours_missing"], reverse=True)
+    return missing
+
+
     if host not in memory["baselines"]:
         memory["baselines"][host] = {}
     if metric not in memory["baselines"][host]:
@@ -442,15 +502,33 @@ Oncelikli Aksiyon: [ilk yapilacak]
     )
     return message.content[0].text.strip()
 
+def split_message(message, limit=4000):
+    """Uzun mesajları Telegram limitine göre parçalara böler."""
+    if len(message) <= limit:
+        return [message]
+    parts = []
+    while message:
+        if len(message) <= limit:
+            parts.append(message)
+            break
+        # Satır sonunda böl
+        split_at = message.rfind('\n', 0, limit)
+        if split_at == -1:
+            split_at = limit
+        parts.append(message[:split_at])
+        message = message[split_at:].lstrip('\n')
+    return parts
+
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    try:
-        requests.post(url, json={
-            "chat_id": TELEGRAM_CHAT_ID,
-            "text": message,
-        }, timeout=10)
-    except Exception as e:
-        print(f"[WARN] Telegram gonderilemedi: {e}")
+    for part in split_message(message):
+        try:
+            requests.post(url, json={
+                "chat_id": TELEGRAM_CHAT_ID,
+                "text": part,
+            }, timeout=10)
+        except Exception as e:
+            print(f"[WARN] Telegram gonderilemedi: {e}")
 
 def run_check():
     print(f"[{datetime.now()}] Kontrol basliyor...")
@@ -769,15 +847,16 @@ SORU: {user_question}
     print(f"[{datetime.now()}] Soru cevaplandi.")
 
 def send_telegram_to(chat_id, message):
-    """Belirli bir chat_id'ye mesaj gönder."""
+    """Belirli bir chat_id'ye mesaj gönder, uzunsa parçalara böler."""
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    try:
-        requests.post(url, json={
-            "chat_id": chat_id,
-            "text": message,
-        }, timeout=10)
-    except Exception as e:
-        print(f"[WARN] Telegram mesaj gonderilemedi: {e}")
+    for part in split_message(message):
+        try:
+            requests.post(url, json={
+                "chat_id": chat_id,
+                "text": part,
+            }, timeout=10)
+        except Exception as e:
+            print(f"[WARN] Telegram mesaj gonderilemedi: {e}")
 
 KOMUTLAR_MESAJI = """
 Kullanabilecegin komutlar:
